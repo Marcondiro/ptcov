@@ -442,9 +442,20 @@ impl PtCoverageDecoder<'_> {
                 });
             }
         }
-        self.state.mode_exec = mode_exec;
+        self.set_mode_exec(mode_exec);
 
         Ok(())
+    }
+
+    /// Sets the execution mode: the only place where it must change. The caches are cleared if the
+    /// addressing mode changes, as the same bytes can decode to different instructions in 16, 32
+    /// and 64-bit mode.
+    fn set_mode_exec(&mut self, mode_exec: ModeExec) {
+        if mode_exec.addressing_mode() != self.state.mode_exec.addressing_mode() {
+            self.proceed_inst_cache.clear();
+            self.tnt_cache.clear();
+        }
+        self.state.mode_exec = mode_exec;
     }
 
     fn handle_async_pip(&mut self, pip: Pip) {
@@ -488,7 +499,7 @@ impl PtCoverageDecoder<'_> {
             match packet {
                 PtPacket::Pip(pip) => self.handle_async_pip(pip),
                 PtPacket::Vmcs(v) => self.state.vmcs = Some(v),
-                PtPacket::ModeExec(m) => self.state.mode_exec = m,
+                PtPacket::ModeExec(m) => self.set_mode_exec(m),
                 PtPacket::Tip(tip) => break self.handle_async_tip(tip)?,
                 PtPacket::TipPgd(tip_pgd) => break self.handle_async_tip_pgd(tip_pgd),
                 p => {
@@ -918,16 +929,13 @@ impl PtCoverageDecoder<'_> {
         &mut self,
         iteration_state: &mut CovDecIterationState<CE>,
     ) -> Result<(), PtDecoderError> {
-        // SDM: no state needs to be carried across a PSB.
-        self.state = ExecutionState::new();
-
         loop {
             match iteration_state.packet_decoder.next_packet()? {
                 PtPacket::PsbEnd(..) => return Ok(()),
                 PtPacket::Pip(pip) => self.handle_async_pip(pip),
                 PtPacket::Vmcs(vmcs) => self.state.vmcs = Some(vmcs),
                 PtPacket::ModeTsx(mode_tsx) => self.state.mode_tsx = mode_tsx,
-                PtPacket::ModeExec(mode_exec) => self.state.mode_exec = mode_exec,
+                PtPacket::ModeExec(mode_exec) => self.set_mode_exec(mode_exec),
                 PtPacket::Fup(fup) => {
                     // fixme: if the decoder was already running, consider also that some code executed
                     // between PSB's preceeding packet and PSB might get ignored here
@@ -1124,6 +1132,82 @@ mod test {
         };
 
         assert_eq!(decode(false), decode(true));
+    }
+
+    #[test]
+    fn caches_are_cleared_on_addressing_mode_change() {
+        const BASE: u64 = 0x1000;
+
+        // The jump is assembled as a 64-bit `jmp 0x100c`. When decoded in 16-bit mode, its
+        // first three bytes instead form `jmp 0x100a`. The conditional branches at those
+        // targets have different taken edges.
+        let mut encoder = Encoder::new(64);
+        encoder
+            .encode(
+                &Instruction::with_branch(Code::Jmp_rel32_64, BASE + 0x0c).unwrap(),
+                BASE,
+            )
+            .unwrap();
+        let nop = Instruction::with(Code::Nopd);
+        for address in BASE + 5..BASE + 0x0a {
+            encoder.encode(&nop, address).unwrap();
+        }
+        encoder
+            .encode(
+                &Instruction::with_branch(Code::Je_rel8_64, BASE + 0x10).unwrap(),
+                BASE + 0x0a,
+            )
+            .unwrap();
+        encoder
+            .encode(
+                &Instruction::with_branch(Code::Je_rel8_64, BASE + 0x12).unwrap(),
+                BASE + 0x0c,
+            )
+            .unwrap();
+        let bin = encoder.take_buffer();
+
+        let trace = |addressing_mode| {
+            let mut trace = Psb::CONTENT.to_vec();
+            trace.extend_from_slice(&[mode::B0, ModeExec::B1 | addressing_mode as u8]);
+            trace.push(IpBytes::_64 as u8 | 0x1d); // FUP
+            trace.extend_from_slice(&BASE.to_le_bytes());
+            trace.extend_from_slice(&[Psb::B0, PsbEnd::B1]);
+            trace.push(TntShort::new(&[true]).raw);
+            trace
+        };
+
+        let trace16 = trace(AddressingMode::_16);
+        let trace64 = trace(AddressingMode::_64);
+        let images = [PtImage::new(&bin, BASE)];
+
+        let mut warm_decoder = PtCoverageDecoderBuilder::default().images(&images).build();
+        warm_decoder
+            .coverage(&trace16, &mut vec![0u8; 65_536])
+            .unwrap();
+
+        let mut warmed_coverage = vec![0u8; 65_536];
+        warm_decoder
+            .coverage(&trace64, &mut warmed_coverage)
+            .unwrap();
+
+        let mut cold_coverage = vec![0u8; 65_536];
+        PtCoverageDecoderBuilder::default()
+            .images(&images)
+            .build()
+            .coverage(&trace64, &mut cold_coverage)
+            .unwrap();
+
+        let nonzero_indexes = |coverage: &[u8]| {
+            coverage
+                .iter()
+                .enumerate()
+                .filter_map(|(index, &entry)| (entry != 0).then_some(index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            nonzero_indexes(&warmed_coverage),
+            nonzero_indexes(&cold_coverage),
+        );
     }
 
     #[test]
