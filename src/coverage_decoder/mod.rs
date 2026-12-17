@@ -537,15 +537,17 @@ impl PtCoverageDecoder<'_> {
         use ProceedInstStopReason::*;
 
         let ret = if tip_pgd.ip(&mut self.state.tip_last_ip) {
-            #[cfg(feature = "more_checks")]
-            if self.state.packet_en {
-                return match self.proceed_inst_until(Some(self.state.tip_last_ip))? {
-                    CondBranch { .. } | Indirect | FarIndirect | UntilIpReached | Return => Ok(()),
-                    MovCr3 => Err(PtDecoderError::IncoherentImage),
-                };
+            if cfg!(feature = "more_checks") && self.state.packet_en {
+                self.proceed_inst_until(Some(self.state.tip_last_ip))
+                    .and_then(|stop_reason| match stop_reason {
+                        CondBranch { .. } | Indirect | FarIndirect | Return => Ok(()),
+                        #[cfg(feature = "more_checks")]
+                        UntilIpReached => Ok(()),
+                        MovCr3 => Err(PtDecoderError::IncoherentImage),
+                    })
+            } else {
+                Ok(())
             }
-
-            Ok(())
         } else {
             // might be caused by:
             // - trace stopped manually or operational error probably there is no way to get the
