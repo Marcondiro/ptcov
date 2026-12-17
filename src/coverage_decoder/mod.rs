@@ -722,7 +722,8 @@ impl PtCoverageDecoder<'_> {
             }
         }
 
-        if tnt_cache_val.coverage_len() > 0 {
+        // Like the lookup: the TNT cache doesn't support `retc`, and entries would never be read.
+        if cfg!(not(feature = "retc")) && tnt_cache_val.coverage_len() > 0 {
             self.tnt_cache
                 .insert(tnt_cache_key, tnt_cache_val.build(self.state.ip));
         }
