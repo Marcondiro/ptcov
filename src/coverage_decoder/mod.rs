@@ -932,6 +932,8 @@ impl PtCoverageDecoder<'_> {
         &mut self,
         iteration_state: &mut CovDecIterationState<CE>,
     ) -> Result<(), PtDecoderError> {
+        self.state.tip_last_ip = 0;
+
         loop {
             match iteration_state.packet_decoder.next_packet()? {
                 PtPacket::PsbEnd(..) => return Ok(()),
