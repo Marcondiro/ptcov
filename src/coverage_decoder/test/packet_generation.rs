@@ -255,6 +255,36 @@ fn near_ret_compressed() {
     check("", &[&code], &trace, &edges);
 }
 
+/// Rows 7 and 11: a RET is compressed across an interrupt (only PSB, overflow and PacketEn=0
+/// prevent it, §36.4.2.2), so the CALL before the interrupt's FUP must be on the stack.
+#[cfg(feature = "retc")]
+#[test]
+fn near_ret_compressed_across_interrupt() {
+    let mut code = Image::new(0x1000);
+    let return_address = code.asm(
+        0x1000,
+        Instruction::with_branch(Code::Call_rel32_64, 0x1010).unwrap(),
+    );
+    let je_nlip = code.asm(return_address, je(return_address + 4));
+    let interrupted = code.asm(0x1010, Instruction::with(Code::Nopd));
+    let ret_nlip = code.asm(interrupted, Instruction::with(Code::Retnq));
+    let mut handler = Image::new(0x2000);
+    let iret_nlip = handler.asm(0x2000, Instruction::with(Code::Iretq));
+
+    let mut trace = Trace::new(Some(0x1000));
+    trace
+        .fup(interrupted)
+        .tip(0x2000)
+        .tip(interrupted)
+        .tnt(&[true, true]);
+    let edges = [
+        indirect(iret_nlip, interrupted),
+        edge(ret_nlip, return_address),
+        edge(je_nlip, return_address + 4),
+    ];
+    check("", &[&code, &handler], &trace, &edges);
+}
+
 fn far_branch_instructions() -> [(&'static str, Instruction); 7] {
     let rax = MemoryOperand::with_base(Register::RAX);
     [

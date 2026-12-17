@@ -147,7 +147,7 @@ enum ProceedInstStopReason {
     Indirect,
     MovCr3,
     Return,
-    #[cfg(feature = "more_checks")]
+    #[cfg(any(feature = "more_checks", feature = "retc"))]
     UntilIpReached,
 }
 
@@ -418,13 +418,18 @@ impl PtCoverageDecoder<'_> {
             return Err(PtDecoderError::MalformedPacket);
         }
 
-        #[cfg(feature = "more_checks")]
-        return match self.proceed_inst_until(Some(self.state.tip_last_ip))? {
-            ProceedInstStopReason::UntilIpReached => Ok(()),
-            _ => Err(PtDecoderError::IncoherentImage),
-        };
+        // Walk to the FUP IP. With `retc`, the direct CALLs on the way must be pushed: a RET
+        // after an asynchronous event can be compressed against them. With `more_checks`, the
+        // walk also checks that the FUP IP is reached, and that tracing is enabled.
+        #[cfg(any(feature = "more_checks", feature = "retc"))]
+        if cfg!(feature = "more_checks") || self.state.packet_en {
+            match self.proceed_inst_until(Some(self.state.tip_last_ip))? {
+                ProceedInstStopReason::UntilIpReached => {}
+                _ => return Err(PtDecoderError::IncoherentImage),
+            }
+        }
 
-        #[cfg_attr(feature = "more_checks", expect(unreachable_code))]
+        self.state.ip = self.state.tip_last_ip;
         Ok(())
     }
 
@@ -480,7 +485,7 @@ impl PtCoverageDecoder<'_> {
                 CondBranch { .. } | Indirect | Return => {
                     return Err(PtDecoderError::IncoherentImage);
                 }
-                #[cfg(feature = "more_checks")]
+                #[cfg(any(feature = "more_checks", feature = "retc"))]
                 UntilIpReached => unreachable!("until parameter is set to None"),
             }
         }
@@ -541,7 +546,7 @@ impl PtCoverageDecoder<'_> {
                 self.proceed_inst_until(Some(self.state.tip_last_ip))
                     .and_then(|stop_reason| match stop_reason {
                         CondBranch { .. } | Indirect | FarIndirect | Return => Ok(()),
-                        #[cfg(feature = "more_checks")]
+                        #[cfg(any(feature = "more_checks", feature = "retc"))]
                         UntilIpReached => Ok(()),
                         MovCr3 => Err(PtDecoderError::IncoherentImage),
                     })
@@ -559,7 +564,7 @@ impl PtCoverageDecoder<'_> {
             if let Ok(stop_reason) = self.proceed_inst_until(None) {
                 match stop_reason {
                     CondBranch { .. } | Indirect | FarIndirect | MovCr3 | Return => Ok(()),
-                    #[cfg(feature = "more_checks")]
+                    #[cfg(any(feature = "more_checks", feature = "retc"))]
                     UntilIpReached => unreachable!("until parameter is set to None"),
                 }
             } else {
@@ -601,7 +606,7 @@ impl PtCoverageDecoder<'_> {
                 }
             }
             CondBranch { .. } | MovCr3 => Err(PtDecoderError::IncoherentImage),
-            #[cfg(feature = "more_checks")]
+            #[cfg(any(feature = "more_checks", feature = "retc"))]
             UntilIpReached => unreachable!("until parameter is set to None"),
         }
     }
@@ -719,7 +724,7 @@ impl PtCoverageDecoder<'_> {
                     }
                 }
                 MovCr3 => return Err(PtDecoderError::IncoherentImage),
-                #[cfg(feature = "more_checks")]
+                #[cfg(any(feature = "more_checks", feature = "retc"))]
                 UntilIpReached => unreachable!("until parameter is set to None"),
             }
         }
@@ -765,16 +770,16 @@ impl PtCoverageDecoder<'_> {
             self.state.ip = cache_entry.to;
             Ok(cache_entry.stop_reason)
         } else {
-            #[cfg(feature = "more_checks")]
+            #[cfg(any(feature = "more_checks", feature = "retc"))]
             return self.proceed_inst_until_slow_path(until);
-            #[cfg(not(feature = "more_checks"))]
+            #[cfg(not(any(feature = "more_checks", feature = "retc")))]
             return self.proceed_inst_until_slow_path();
         }
     }
 
     fn proceed_inst_until_slow_path(
         &mut self,
-        #[cfg(feature = "more_checks")] until: Option<u64>,
+        #[cfg(any(feature = "more_checks", feature = "retc"))] until: Option<u64>,
     ) -> Result<ProceedInstStopReason, PtDecoderError> {
         use ProceedInstStopReason::*;
 
@@ -783,7 +788,7 @@ impl PtCoverageDecoder<'_> {
         let from = self.state.ip;
         let mut inst_decoder = self.state.new_inst_decoder(self.builder.images)?;
         let ins = loop {
-            #[cfg(feature = "more_checks")]
+            #[cfg(any(feature = "more_checks", feature = "retc"))]
             if let Some(ip) = until
                 && inst_decoder.ip() == ip
             {
@@ -852,7 +857,7 @@ impl PtCoverageDecoder<'_> {
                 InstructionClass::JumpDirect | InstructionClass::CallDirect => {}
             }
             self.state.ip = ins.near_branch_target();
-            #[cfg(feature = "more_checks")]
+            #[cfg(any(feature = "more_checks", feature = "retc"))]
             if let Some(ip) = until
                 && self.state.ip == ip
             {
