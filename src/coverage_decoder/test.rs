@@ -7,6 +7,8 @@ use crate::{PtCoverageDecoderBuilder, PtImage};
 use core::mem;
 use iced_x86::{Code, Encoder, Instruction, Register};
 
+mod packet_generation;
+
 /// A tnt cache hit must decode to the same coverage as a cold run.
 ///
 /// Only bites without `retc`, the tnt cache is not read otherwise.
