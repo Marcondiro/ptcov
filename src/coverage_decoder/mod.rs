@@ -205,12 +205,13 @@ impl ExecutionState {
         images: &'a [PtImage],
     ) -> Result<iced_x86::Decoder<'a>, PtDecoderError> {
         let current_image_start = inst_decoder.ip() - inst_decoder.position() as u64;
+        let offset = self.ip.wrapping_sub(current_image_start);
 
-        if self.ip >= current_image_start
-            && inst_decoder
-                .set_position((self.ip - current_image_start) as usize)
-                .is_ok()
-        {
+        // Strict `<`: in iced, `set_position` accepts the image end, where nothing can be decoded.
+        if self.ip >= current_image_start && offset < inst_decoder.max_position() as u64 {
+            inst_decoder
+                .set_position(offset as usize)
+                .expect("offset is below max_position");
             inst_decoder.set_ip(self.ip);
             Ok(inst_decoder)
         } else {
@@ -787,6 +788,7 @@ impl PtCoverageDecoder<'_> {
             }
 
             if !inst_decoder.can_decode() {
+                self.state.ip = inst_decoder.ip();
                 inst_decoder = self
                     .state
                     .reposition_inst_decoder(inst_decoder, self.builder.images)?;
