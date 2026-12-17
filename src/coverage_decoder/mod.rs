@@ -243,6 +243,15 @@ impl<'a> PtCoverageDecoderBuilder<'a> {
 
     /// Consider only execution in VMX non-root when computing coverage, ignore VMX root
     /// (hypervisor) traces.
+    ///
+    /// VMX root execution is still decoded and only its coverage is dropped, so
+    /// [`images`](Self::images) must also contain the hypervisor code that runs in the trace.
+    /// Otherwise decoding stops at the first VM exit with [`PtDecoderError::MissingImage`], and
+    /// the guest execution after it gets no coverage.
+    ///
+    /// The decoder tells VMX root and non-root apart by the NR bit of PIP packets, which are only
+    /// generated when tracing ring 0 (`IA32_RTIT_CTL.OS=1`). Execution before the first PIP is
+    /// treated as non-root.
     #[must_use]
     pub const fn filter_vmx_non_root(mut self, filter_vmx_non_root: bool) -> Self {
         self.filter_vmx_non_root = filter_vmx_non_root;
