@@ -976,7 +976,7 @@ impl CoverageIndex {
     #[allow(clippy::cast_possible_truncation)]
     #[inline]
     const fn new(from: u64, to: u64, map_len: usize) -> Self {
-        let inner = (fmix64(from) ^ fmix64(to)) as usize & (map_len - 1);
+        let inner = ((fmix64(from) >> 1) ^ fmix64(to)) as usize & (map_len - 1);
         Self { inner }
     }
 }
@@ -1093,9 +1093,8 @@ mod test {
         const BASE: u64 = 0x1000;
         const TIP_TARGET: u64 = 0x1010;
 
-        // Branches must be taken and land elsewhere: a not taken branch has from == to, and
-        // `CoverageIndex::new` maps every self edge to the same entry. The two paths must also
-        // branch by a different displacement, or their edges collide in the coverage map.
+        // A buggy replay resumes at 0x1006, past the indirect jump, instead of at `TIP_TARGET`:
+        // the two paths must hit different map entries, or the test cannot tell them apart.
         let mut bin = vec![0x90; 0x20];
         let mut asm = |address: u64, instruction: Instruction| {
             let mut encoder = Encoder::new(64);
